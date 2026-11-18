@@ -163,6 +163,13 @@ Example — run against 100,000 users at 10 tpms for 120 seconds, printing globa
 10.13.1.101 100000 10 120 30 postgres mypassword 0
 ```
 
+The reported TPS counts only calls sent to the database. By default a user's calls always go to the same worker,
+and a user who already has a call in flight is skipped (and counted as skipped), so two calls for one user never
+overlap. Set `CHARGLT_SAME_USER_CONCURRENCY=true` to send each call to any worker without skipping, so calls for
+the same user run at the same time and wait on its row lock. The example results above were measured when TPS
+also counted skipped calls. For measurements of the lock's cost at 10,000 down to 10 users, see
+[lakebase-charglt](https://github.com/srmadscience/lakebase-charglt#many-calls-for-the-same-user-at-once).
+
 ### Key-Value store benchmark — ChargingDemoKVStore
 
 ```
@@ -185,6 +192,7 @@ hostname usercount tpms username password
 * `user_table.user_json_object` is stored as `JSONB`.
 * `user_json_cardid` is a generated column (`BIGINT`) computed from `user_json_object->>'loyaltySchemeNumber'`, automatically indexed.
 * All stored procedures are implemented as PL/pgSQL **functions** and are called with `SELECT * FROM FunctionName(...)`.
+* `ReportQuotaUsage`, `AddCredit` and `UpsertUser` lock the user's row with `SELECT ... FOR UPDATE` before reading anything, so calls for one user run in turn. Without it, each statement takes its own Read Committed snapshot with nothing held, and concurrent calls for one user can over-allocate credit or fail the duplicate-transaction check.
 * Kafka integration is stubbed using `pg_notify` on the `charglt` channel. Use `LISTEN charglt` in a client to receive events, or replace `send_to_kafka.sql` with a real Kafka FDW integration.
 
 ## Removing the schema
