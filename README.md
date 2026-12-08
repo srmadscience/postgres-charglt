@@ -155,6 +155,9 @@ Example — load 100,000 users at up to 10 transactions per millisecond, each st
 
 `threadcount` (default 1) splits the load across that many threads, each with its own connection.
 
+If a user's row is locked by another session, the thread rolls back, redoes the upserts (up to 100) it hadn't
+committed, and gives up with an error after 10 retries.
+
 ### Transaction benchmark — ChargingDemoTransactions
 
 ```
@@ -169,8 +172,17 @@ Example — run against 100,000 users at 10 tpms for 120 seconds, printing globa
 The reported TPS counts only calls sent to the database. By default a user's calls always go to the same worker,
 and a user who already has a call in flight is skipped (and counted as skipped), so two calls for one user never
 overlap. Set `CHARGLT_SAME_USER_CONCURRENCY=true` to send each call to any worker without skipping, so calls for
-the same user run at the same time and wait on its row lock. The example results above were measured when TPS
-also counted skipped calls. For measurements of the lock's cost at 10,000 down to 10 users, see
+the same user run at the same time and compete for its row lock.
+
+A call that finds its user's row locked fails at once with SQLSTATE `55P03`. The client retries it up to 10 times,
+with the same transaction ID, after a random delay of up to 5 ms, doubling to a limit of 50 ms; the reported latency
+includes the retries. If the row is still locked the call is abandoned: it changed nothing, and the next
+`ReportQuotaUsage` for that user reports the usage instead. Abandoned calls don't count towards TPS. Each run prints
+the number of attempts that found the row locked and the number of calls abandoned (counters `ROW_LOCKED` and
+`ROW_LOCKED_GAVE_UP`). Any other error still stops the worker.
+
+The example results above were measured when TPS also counted skipped calls, and before `NOWAIT`. For measurements
+of the lock's cost at 10,000 down to 10 users, see
 [lakebase-charglt](https://github.com/srmadscience/lakebase-charglt#many-calls-for-the-same-user-at-once).
 
 ### Key-Value store benchmark — ChargingDemoKVStore
@@ -195,7 +207,8 @@ hostname usercount tpms username password
 * `user_table.user_json_object` is stored as `JSONB`.
 * `user_json_cardid` is a generated column (`BIGINT`) computed from `user_json_object->>'loyaltySchemeNumber'`, automatically indexed.
 * All stored procedures are implemented as PL/pgSQL **functions** and are called with `SELECT * FROM FunctionName(...)`.
-* `ReportQuotaUsage`, `AddCredit` and `UpsertUser` lock the user's row with `SELECT ... FOR UPDATE` before reading anything, so calls for one user run in turn. Without it, each statement takes its own Read Committed snapshot with nothing held, and concurrent calls for one user can over-allocate credit or fail the duplicate-transaction check.
+* `ReportQuotaUsage`, `AddCredit` and `UpsertUser` lock the user's row with `SELECT ... FOR UPDATE NOWAIT` before reading anything, so calls for one user never overlap. Without the lock, each statement takes its own Read Committed snapshot with nothing held, and concurrent calls for one user can over-allocate credit or fail the duplicate-transaction check. If another transaction has the row, the call fails at once with SQLSTATE `55P03` (`lock_not_available`), having changed nothing, and can be retried with the same transaction ID. Outside autocommit, the caller's transaction has to be rolled back first. Each failure is also an `ERROR` in the server log.
+* The key-value functions (`GetAndLockUser`, `UpdateLockedUser`) and `DelUser` don't use `FOR UPDATE`, so they still wait for a locked row.
 * Kafka integration is stubbed using `pg_notify` on the `charglt` channel. Use `LISTEN charglt` in a client to receive events, or replace `send_to_kafka.sql` with a real Kafka FDW integration.
 
 ## Removing the schema
