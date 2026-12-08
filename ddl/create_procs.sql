@@ -153,7 +153,7 @@ BEGIN
   -- Lock an existing user's row first (see ReportQuotaUsage), so the duplicate check below
   -- can't miss a concurrent call with the same p_txnId. A new user has no row to lock: two
   -- concurrent inserts of the same new user still end with a primary key error.
-  SELECT ut.userid INTO l_found_userid FROM user_table ut WHERE ut.userid = p_userid FOR UPDATE;
+  SELECT ut.userid INTO l_found_userid FROM user_table ut WHERE ut.userid = p_userid FOR UPDATE NOWAIT;
   SELECT urt.user_txn_id INTO l_found_txn_id
   FROM user_recent_transactions urt
   WHERE urt.userid = p_userid AND urt.user_txn_id = p_txnId;
@@ -222,11 +222,15 @@ BEGIN
   -- Lock the user row so calls for the same user (ReportQuotaUsage or AddCredit) run one
   -- at a time. Under READ COMMITTED each statement below takes a fresh snapshot after the
   -- lock is granted, so the balance, duplicate check and allocations are all current.
+  -- NOWAIT: if another transaction has the row, the call fails at once with SQLSTATE 55P03
+  -- (lock_not_available), having changed nothing, and the caller can retry it. The error is
+  -- deliberately not caught here and turned into a status: an EXCEPTION block would add a
+  -- subtransaction to every call.
   SELECT ut.userid, ut.user_balance
   INTO l_found_userid, l_balance
   FROM user_table ut
   WHERE ut.userid = p_userid
-  FOR UPDATE;
+  FOR UPDATE NOWAIT;
 
   SELECT urt.user_txn_id INTO l_found_txn_id
   FROM user_recent_transactions urt
@@ -311,7 +315,7 @@ DECLARE
 BEGIN
   -- Lock the user row first (see ReportQuotaUsage), so the duplicate check below can't
   -- miss a concurrent call with the same p_txnId.
-  SELECT ut.userid INTO l_found_userid FROM user_table ut WHERE ut.userid = p_userid FOR UPDATE;
+  SELECT ut.userid INTO l_found_userid FROM user_table ut WHERE ut.userid = p_userid FOR UPDATE NOWAIT;
   SELECT urt.user_txn_id INTO l_found_txn_id
   FROM user_recent_transactions urt
   WHERE urt.userid = p_userid AND urt.user_txn_id = p_txnId;
